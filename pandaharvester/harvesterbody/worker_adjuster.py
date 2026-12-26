@@ -172,6 +172,33 @@ class WorkerAdjuster(object):
         tmp_log.debug(f"ret_val={ret_val}")
         return ret_val
 
+    # number of waiting workers of a queue, from the batch system where the monitor plugin counts them there
+    def get_n_queue(self, queue_config, n_queue, n_resource_types, tmp_logger):
+        """
+        Number of waiting workers to compare with the queue's limit. The database's count follows the batch system
+        only as fast as the monitor ends workers, and workers that are gone but not yet ended keep it high and stop
+        submission. Where the monitor plugin counts waiting workers in the batch system itself, that count is used.
+
+        Args:
+            queue_config: Queue configuration
+            n_queue (int): Number of waiting workers in the database
+            n_resource_types (int): Number of resource types of the queue; the plugin counts the queue as a whole
+            tmp_logger: Logger
+
+        Returns:
+            int: The batch system's count, or n_queue when there is none
+        """
+        try:
+            count_waiting_workers = getattr(self.pluginFactory.get_plugin(queue_config.monitor), "count_waiting_workers", None)
+            n_waiting = count_waiting_workers() if count_waiting_workers is not None and n_resource_types == 1 else None
+        except Exception as e:
+            tmp_logger.error(f"failed to count waiting workers in the batch system, n_queue={n_queue} from the database used: {e.__class__.__name__}: {e}")
+            return n_queue
+        if n_waiting is None:
+            return n_queue
+        tmp_logger.debug(f"n_queue={n_waiting} counted in the batch system ({n_queue} in the database)")
+        return n_waiting
+
     def get_core_factor(self, queue_config, queue_dict, job_type, resource_type, tmp_logger):
         try:
             is_unified_queue = queue_dict.get("capability", "") == "ucore"
@@ -745,7 +772,7 @@ class WorkerAdjuster(object):
                                 continue
 
                         # check stats
-                        n_queue = tmp_val["nQueue"]
+                        n_queue = self.get_n_queue(queue_config, tmp_val["nQueue"], len(static_num_workers[queue_name][job_type]), tmp_log)
                         n_ready = tmp_val["nReady"]
                         n_running = tmp_val["nRunning"]
                         if resource_type != "ANY" and job_type != "ANY" and job_type is not None:

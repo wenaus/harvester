@@ -291,6 +291,49 @@ class HTCondorMonitor(PluginBase):
         tmpLog.debug("done")
         return True, retList
 
+    # submission hosts of the plugin configuration
+    def get_submission_hosts(self):
+        """
+        Submission hosts given by submissionHost_list and by the files of condorHostConfig_list, and the errors met reading those files
+        """
+        submission_host_set = set(self.submissionHost_list)
+        err_list = []
+        for condorHostConfig in self.condorHostConfig_list:
+            try:
+                with open(condorHostConfig, "r") as f:
+                    condor_host_config_map = json.load(f)
+                for _schedd, _cm in condor_host_config_map.items():
+                    submission_host_set.add(f"{_schedd},{_cm['pool']}")
+            except Exception as e:
+                err_list.append(f"failed to parse condorHostConfig {condorHostConfig}; {e.__class__.__name__}: {e}")
+        return submission_host_set, err_list
+
+    # count waiting workers in the schedd
+    def count_waiting_workers(self):
+        """
+        Number of jobs waiting in the schedd that meet waitingWorkersConstraint of the queue's monitor configuration,
+        which selects the queue's workers that can still start. Read from the schedd at the call, without the cache.
+        The local schedd is read when no submission host is configured. None when waitingWorkersConstraint is not configured.
+        An exception is raised when any submission host cannot be read, since a partial count would be too low.
+        """
+        constraint = getattr(self, "waitingWorkersConstraint", None)
+        if not constraint:
+            return None
+        submission_host_set, err_list = self.get_submission_hosts()
+        if err_list:
+            raise RuntimeError("; ".join(err_list))
+        n_waiting = 0
+        for submissionHost in submission_host_set or {"LOCAL"}:
+            job_query = CondorJobQuery(
+                cacheEnable=self.cacheEnable,
+                cacheRefreshInterval=self.cacheRefreshInterval,
+                useCondorHistory=self.useCondorHistory,
+                id=submissionHost,
+                useCondorHistoryMaxAge=self.useCondorHistoryMaxAge,
+            )
+            n_waiting += job_query.count_waiting_jobs(constraint)
+        return n_waiting
+
     # report updated workers info to monitor to check
     def report_updated_workers(self, time_window):
         # Make logger for batch job query
@@ -299,21 +342,9 @@ class HTCondorMonitor(PluginBase):
         # Get now timestamp
         timeNow = time.time()
         # Set of submission hosts
-        submission_host_set = set()
-        for submissionHost in self.submissionHost_list:
-            submission_host_set.add(submissionHost)
-        for condorHostConfig in self.condorHostConfig_list:
-            try:
-                with open(condorHostConfig, "r") as f:
-                    condor_host_config_map = json.load(f)
-                for _schedd, _cm in condor_host_config_map.items():
-                    _pool = _cm["pool"]
-                    submissionHost = f"{_schedd},{_pool}"
-                    submission_host_set.add(submissionHost)
-            except Exception as e:
-                err_str = f"failed to parse condorHostConfig {condorHostConfig}; {e.__class__.__name__}: {e}"
-                tmpLog.error(err_str)
-                continue
+        submission_host_set, err_list = self.get_submission_hosts()
+        for err_str in err_list:
+            tmpLog.error(err_str)
         # Loop over submissionHost and get all jobs
         job_ads_all_dict = {}
         for submissionHost in submission_host_set:

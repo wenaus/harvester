@@ -412,6 +412,14 @@ class CondorJobQuery(CondorClient, metaclass=SingletonWithID):
             job_ads_all_dict = self.query_with_command(batchIDs_dict)
         return job_ads_all_dict
 
+    @CondorClient.renew_session_and_retry
+    def count_waiting_jobs(self, constraint):
+        """
+        Number of idle jobs of this harvester instance in the schedd that meet the constraint, queried without the cache
+        """
+        full_constraint = f'harvesterID =?= "{harvesterID}" && JobStatus == 1 && ({constraint})'
+        return sum(1 for _ in self.schedd.query(constraint=full_constraint, projection=["ClusterId"]))
+
     def query_with_command(self, batchIDs_dict=None):
         # Make logger
         tmpLog = core_utils.make_logger(baseLogger, f"submissionHost={self.submissionHost}", method_name="CondorJobQuery.query_with_command")
